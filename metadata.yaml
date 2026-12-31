@@ -6,7 +6,10 @@ description: Revoke all active sessions for a Snowflake user by disabling and re
 inputs:
   username:
     type: text
-    description: The Snowflake username to revoke sessions for
+    description: >
+      The Snowflake username to revoke sessions for. Plain names must be valid
+      unquoted identifiers and are uppercased. Wrap the name in double quotes
+      (e.g. "john.doe@example.com") for a case-sensitive name.
     required: true
     validation:
       min: 1

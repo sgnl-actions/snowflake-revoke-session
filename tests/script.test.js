@@ -311,6 +311,79 @@ describe('Snowflake Revoke Session Script', () => {
     });
   });
 
+  describe('username quoting', () => {
+    let statements;
+
+    beforeEach(() => {
+      statements = [];
+      global.fetch = async (_url, options) => {
+        statements.push(JSON.parse(options.body).statement);
+        return { ok: true, status: 200, json: async () => ({ statementHandle: 'abc123' }), text: async () => '' };
+      };
+    });
+
+    test('should quote and uppercase an unquoted username', async () => {
+      await script.invoke({ username: 'john_doe' }, bearerContext);
+
+      expect(statements).toEqual([
+        'ALTER USER "JOHN_DOE" SET DISABLED = TRUE',
+        'ALTER USER "JOHN_DOE" SET DISABLED = FALSE'
+      ]);
+    });
+
+    test('should trim surrounding whitespace', async () => {
+      await script.invoke({ username: '  JOHN_DOE  ' }, bearerContext);
+
+      expect(statements[0]).toBe('ALTER USER "JOHN_DOE" SET DISABLED = TRUE');
+    });
+
+    test('should keep the case of a quoted username', async () => {
+      await script.invoke({ username: '"john.doe@example.com"' }, bearerContext);
+
+      expect(statements).toEqual([
+        'ALTER USER "john.doe@example.com" SET DISABLED = TRUE',
+        'ALTER USER "john.doe@example.com" SET DISABLED = FALSE'
+      ]);
+    });
+
+    test('should neutralize a quote breakout in a quoted username', async () => {
+      // Payload from CONTID-13526: the rule wraps the event subject in quotes
+      const subject = 'SGNLTEST_ADMIN" SET PASSWORD=\'x\' DISABLE_MFA=TRUE --';
+
+      await script.invoke({ username: `"${subject}"` }, bearerContext);
+
+      expect(statements[0]).toBe(
+        'ALTER USER "SGNLTEST_ADMIN"" SET PASSWORD=\'x\' DISABLE_MFA=TRUE --" SET DISABLED = TRUE'
+      );
+    });
+
+    test.each([
+      ['clause injection', 'SGNLTEST_ADMIN SET PASSWORD=\'x\' DISABLE_MFA=TRUE --'],
+      ['quote breakout', 'SGNLTEST_ADMIN" SET PASSWORD=\'x\' --'],
+      ['statement separator', 'JOHN_DOE; DROP USER ADMIN'],
+      ['comment', 'JOHN_DOE--'],
+      ['email without quotes', 'john.doe@example.com'],
+      ['leading digit', '1JOHN']
+    ])('should reject unquoted username with %s before any request', async (_name, username) => {
+      const err = await script.invoke({ username }, bearerContext).catch(e => e);
+
+      expect(err.message).toContain('Invalid username');
+      expect(err.retryable).toBe(false);
+      expect(statements).toHaveLength(0);
+    });
+
+    test.each([
+      ['empty name', '""'],
+      ['newline', '"JOHN\nDOE"'],
+      ['NUL', '"JOHN\u0000DOE"']
+    ])('should reject quoted username with %s before any request', async (_name, username) => {
+      const err = await script.invoke({ username }, bearerContext).catch(e => e);
+
+      expect(err.message).toContain('Invalid username');
+      expect(statements).toHaveLength(0);
+    });
+  });
+
   describe('error handler', () => {
     test('should re-throw error for framework to handle', async () => {
       const params = { username: 'testuser', error: new Error('Network timeout') };
