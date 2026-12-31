@@ -28,6 +28,46 @@ function validateInputs(params) {
   }
 }
 
+// Snowflake unquoted identifier rules:
+// https://docs.snowflake.com/en/sql-reference/identifiers-syntax
+const UNQUOTED_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_$]*$/;
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Convert a username into a safe, double-quoted Snowflake identifier.
+ *
+ * A value wrapped in double quotes is treated as a quoted (case-sensitive)
+ * identifier: the outer quotes are removed and every embedded double quote is
+ * doubled. Any other value must be a valid unquoted identifier, and is
+ * uppercased to match how Snowflake resolves unquoted identifiers.
+ *
+ * @param {string} username - Username as provided in params
+ * @returns {string} Quoted identifier that is safe to place in SQL text
+ */
+function quoteIdentifier(username) {
+  const value = username.trim();
+
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    const name = value.slice(1, -1);
+
+    if (name === '' || CONTROL_CHARACTERS.test(name)) {
+      throw new FatalError('Invalid username: quoted identifier is empty or contains control characters');
+    }
+
+    return `"${name.replace(/"/g, '""')}"`;
+  }
+
+  if (!UNQUOTED_IDENTIFIER.test(value)) {
+    throw new FatalError(
+      'Invalid username: must be a valid unquoted Snowflake identifier, or wrapped in double quotes'
+    );
+  }
+
+  return `"${value.toUpperCase()}"`;
+}
+
 function parseDuration(durationStr) {
   if (!durationStr) return 100; // default 100ms
 
@@ -205,6 +245,10 @@ export default {
 
       console.log(`Processing username: ${username}`);
 
+      // Validate and quote before any request so a malformed username never
+      // reaches Snowflake as SQL text.
+      const identifier = quoteIdentifier(username);
+
       // Get authorization header and token type before making any requests so
       // Basic auth and invalid overrides fail fast before hitting the network.
       const tokenType = getTokenType(params, context);
@@ -218,7 +262,7 @@ export default {
 
       // Step 1: Disable the user (this revokes all sessions)
       console.log(`Disabling user: ${username}`);
-      const disableStatement = `ALTER USER ${username} SET DISABLED = TRUE`;
+      const disableStatement = `ALTER USER ${identifier} SET DISABLED = TRUE`;
       const disableResult = await executeStatement(
         disableStatement,
         authHeader,
@@ -232,7 +276,7 @@ export default {
 
       // Step 2: Re-enable the user
       console.log(`Re-enabling user: ${username}`);
-      const enableStatement = `ALTER USER ${username} SET DISABLED = FALSE`;
+      const enableStatement = `ALTER USER ${identifier} SET DISABLED = FALSE`;
       const enableResult = await executeStatement(
         enableStatement,
         authHeader,
